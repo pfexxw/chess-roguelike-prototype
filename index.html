@@ -5,371 +5,225 @@
   <title>Chess Roguelike Prototype</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
-    body { margin:0; background:#222; color:#eee; font-family: Arial, Helvetica, sans-serif; }
-    #game-container { margin: 12px auto; width: 640px; }
-    .ui { width: 640px; margin: 12px auto; display:flex; gap:8px; }
-    .panel { background:#111; padding:8px; border:1px solid #333; flex:1 }
-    button { background:#2a7; border:none; padding:8px 10px; cursor:pointer }
-    button.warn { background:#e63 }
-    .shop { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:#111; padding:12px; border:1px solid #444; display:none; z-index:10 }
-    .shop .offer { border:1px solid #333; padding:8px; margin:6px; }
+    body { margin:0; background:#111; color:#eee; font-family: Arial, Helvetica, sans-serif; }
+    #game-container { margin: 12px auto; width: 800px; }
+    .topbar { width:800px; margin:8px auto; display:flex; justify-content:space-between; align-items:center }
+    .btn { background:#2a7; border:none; padding:8px 12px; cursor:pointer; color:#042 }
+    .btn.warn { background:#e63; color:#420 }
+    .modal { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:#111; padding:12px; border:1px solid #444; display:none; z-index:10; min-width:300px }
+    .offer { border:1px solid #333; padding:8px; margin:6px; }
     .rarity-common { color:#ddd } .rarity-rare { color:#6cf } .rarity-epic { color:#f8d }
+    .center { text-align:center }
+    #menuUI { width:800px; margin:20px auto; display:flex; justify-content:center; gap:20px }
+    .menuBox { background:#141414; padding:16px; border:1px solid #333 }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
 </head>
 <body>
+  <div class="topbar">
+    <div style="padding-left:12px">Gold: <span id="gold">0</span></div>
+    <div style="padding-right:12px">Wave: <span id="wave">0</span></div>
+  </div>
+
   <div id="game-container"></div>
-  <div class="ui">
-    <div class="panel">
-      <div>Oro: <span id="gold">0</span></div>
-      <div>Oleada: <span id="wave">1</span></div>
-      <div>Turno: <span id="turn">Jugador</span></div>
-      <div>Seleccionado: <span id="selected">-</span></div>
-    </div>
-    <div class="panel">
-      <button id="shopBtn">Tienda</button>
-      <button id="rerollBtn">Reroll (30g)</button>
-      <button id="retireBtn" class="warn">Retirarse</button>
+
+  <div id="menuUI">
+    <div class="menuBox">
+      <h2>Chess Rogue Prototype</h2>
+      <div class="center">
+        <button id="playBtn" class="btn">Jugar</button>
+        <button id="shopMainBtn" class="btn">Tienda (Permanentes)</button>
+      </div>
+      <p style="font-size:12px">Demo: piezas representadas con caracteres de ajedrez en 2D. Interfaz mejorada y tienda permanente.</p>
     </div>
   </div>
 
-  <div class="shop" id="shopModal">
-    <h3>Tienda (elige o reroll)</h3>
-    <div id="offers"></div>
-    <div style="margin-top:8px; text-align:right">
-      <button id="shopClose">Cerrar</button>
+  <div class="modal" id="inGameModal">
+    <h3 id="modalTitle">Oleada completada</h3>
+    <div id="modalBody"></div>
+    <div style="text-align:right; margin-top:8px">
+      <button id="modalShop" class="btn">Tienda</button>
+      <button id="modalContinue" class="btn">Continuar</button>
+      <button id="modalMenu" class="btn warn">Volver al menú</button>
+    </div>
+  </div>
+
+  <div class="modal" id="permShop">
+    <h3>Tienda Permanente</h3>
+    <div id="permOffers"></div>
+    <div style="text-align:right; margin-top:8px">
+      <button id="permClose" class="btn">Cerrar</button>
     </div>
   </div>
 
 <script>
-// Chess Roguelike Prototype - Phaser 3
-// Simplified implementation: 8x8 board, units with HP/damage, basic AI, shop with 3 offers + reroll
+// Phaser Chess Roguelike v2
+// - Menu scene (Play / Shop)
+// - Full chess starting setup
+// - Pieces rendered with Unicode chess glyphs (2D look)
+// - After clearing wave modal offers Continue / Shop / Return to Menu
+// - Permanent shop stored in localStorage
+// - Tiered upgrade: upgrades progress stepwise (pawn -> knight -> bishop -> rook -> queen)
 
-const TILE = 64; const COLS=8, ROWS=8;
-let game, scene;
-let state = {
-  selected: null,
-  turn: 'player',
-  gold: 0,
-  wave: 1,
-  units: [], // array of unit objects
+const TILE=72, COLS=8, ROWS=8;
+let game, activeScene;
+let globalState = { gold:0, wave:0, permanents: {} };
+const TIER_ORDER = ['pawn','knight','bishop','rook','queen'];
+const PIECE_GLYPHS = {
+  player: { king: '♔', queen:'♕', rook:'♖', bishop:'♗', knight:'♘', pawn:'♙' },
+  enemy:  { king: '♚', queen:'♛', rook:'♜', bishop:'♝', knight:'♞', pawn:'♟' }
 };
 
-const COLORS = { player: 0x4caf50, enemy: 0xf44336, boardA: 0x999999, boardB: 0x555555 };
-
 class Unit {
-  constructor(id, owner, x, y, type='pawn', affix=null) {
+  constructor(id, owner, x, y, type='pawn'){
     this.id=id; this.owner=owner; this.x=x; this.y=y; this.type=type;
     this.affixes = [];
-    if (affix) this.affixes.push(affix);
-    // basic stats
-    switch(type){
-      case 'king': this.maxHp=12; this.hp=12; this.damage=3; this.move=1; break;
-      case 'rook': this.maxHp=10; this.hp=10; this.damage=3; this.move=1; break;
-      case 'pawn': default: this.maxHp=6; this.hp=6; this.damage=2; this.move=1; break;
-      case 'archer': this.maxHp=5; this.hp=5; this.damage=2; this.move=1; this.range=3; break;
-      case 'guardian': this.maxHp=10; this.hp=10; this.damage=2; this.move=1; this.armor=1; break;
-    }
-    this.range = this.range||1;
-    this.sprite=null;
-    this.hasActed=false; // per-turn flag
-    this.consumables = { doubleTurn:0 };
+    // base stats by type
+    const stats = {
+      king:{hp:12,dmg:3,move:1,range:1}, queen:{hp:9,dmg:4,move:1,range:1}, rook:{hp:10,dmg:3,move:1,range:1},
+      bishop:{hp:8,dmg:3,move:1,range:2}, knight:{hp:7,dmg:3,move:1,range:1}, pawn:{hp:6,dmg:2,move:1,range:1}
+    };
+    const s = stats[type] || stats.pawn;
+    this.maxHp = s.hp + (globalState.permanents['+1hpAll']?globalState.permanents['+1hpAll']:0);
+    this.hp = this.maxHp; this.damage = s.dmg; this.move = s.move; this.range = s.range;
+    this.sprite = null; this.hpText = null; this.hasActed=false; this.consumables={};
   }
-  isEnemy(){ return this.owner==='enemy'; }
   isPlayer(){ return this.owner==='player'; }
 }
 
-function dist(a,b){ return Math.abs(a.x-b.x)+Math.abs(a.y-b.y); }
+function savePermanents(){ localStorage.setItem('chessrogue_perms', JSON.stringify(globalState.permanents)); }
+function loadPermanents(){ const s = localStorage.getItem('chessrogue_perms'); if(s) globalState.permanents = JSON.parse(s); }
 
-function createScene(){
-  scene.add.rectangle(320,32,600,48,0x111111).setOrigin(0.5,0.5).setDepth(0);
-  // draw board
-  scene.board = [];
-  for(let r=0;r<ROWS;r++){
-    scene.board[r]=[];
-    for(let c=0;c<COLS;c++){
-      const color = ((r+c)%2==0)?COLORS.boardA:COLORS.boardB;
-      const x= c*TILE + TILE/2 + 32;
-      const y= r*TILE + TILE/2 + 80;
-      const rect = scene.add.rectangle(x,y,TILE-2,TILE-2,color).setOrigin(0.5);
-      rect.setStrokeStyle(1,0x000000);
-      rect.setData('r',r); rect.setData('c',c);
-      rect.setInteractive();
-      rect.on('pointerdown', ()=>onTileClick(c,r));
-      scene.board[r][c]=rect;
+// --- Phaser Scenes ---
+class MenuScene extends Phaser.Scene {
+  constructor(){ super({key:'MenuScene'}); }
+  preload(){}
+  create(){ activeScene=this; // show menu UI
+    document.getElementById('menuUI').style.display='flex';
+    document.getElementById('playBtn').onclick = ()=>{ document.getElementById('menuUI').style.display='none'; this.scene.start('GameScene'); };
+    document.getElementById('shopMainBtn').onclick = ()=>{ openPermShop(); };
+    updateTopbar();
+  }
+}
+
+class GameScene extends Phaser.Scene {
+  constructor(){ super({key:'GameScene'}); }
+  create(){ activeScene=this; document.getElementById('menuUI').style.display='none';
+    this.boardGroup = this.add.group(); this.units = []; this.unitId = 1;
+    // draw board
+    const offsetX = 16, offsetY = 64;
+    this.tileSprites=[];
+    for(let r=0;r<ROWS;r++){
+      this.tileSprites[r]=[];
+      for(let c=0;c<COLS;c++){
+        const color = ((r+c)%2==0)?0xd9d9d9:0x666666;
+        const x = c*TILE + TILE/2 + offsetX; const y = r*TILE + TILE/2 + offsetY;
+        const rect = this.add.rectangle(x,y,TILE-4,TILE-4,color).setDepth(0);
+        rect.setStrokeStyle(2,0x000000);
+        rect.setInteractive(); rect.on('pointerdown', ()=>this.onTileClick(c,r));
+        this.tileSprites[r][c]=rect;
+      }
+    }
+    this.createUI(); this.setupFullChess(); updateTopbar();
+  }
+  createUI(){ this.selected = null; this.infoText = this.add.text(600,100,'',{color:'#fff',fontSize:'14px'}).setDepth(10); }
+  setupFullChess(){ this.units=[]; this.unitId=1; loadPermanents();
+    // player bottom (white)
+    const back = ['rook','knight','bishop','queen','king','bishop','knight','rook'];
+    for(let c=0;c<8;c++){ this.spawnUnit('player', c,7, back[c]); }
+    for(let c=0;c<8;c++){ this.spawnUnit('player', c,6, 'pawn'); }
+    // enemy top (black)
+    for(let c=0;c<8;c++){ this.spawnUnit('enemy', c,0, back[c]); }
+    for(let c=0;c<8;c++){ this.spawnUnit('enemy', c,1, 'pawn'); }
+  }
+  spawnUnit(owner,x,y,type){ const u = new Unit(this.unitId++, owner,x,y,type); this.units.push(u); this.renderUnit(u); }
+  renderUnit(u){ const x = u.x*TILE + TILE/2 + 16; const y = u.y*TILE + TILE/2 + 64; const glyph = PIECE_GLYPHS[u.owner][u.type]||'?';
+    if(u.sprite) { u.sprite.destroy(); u.hpText.destroy(); }
+    u.sprite = this.add.text(x-12,y-18, glyph, {fontSize:'40px', color: u.isPlayer() ? '#ffffff' : '#000000'}).setDepth(2).setInteractive();
+    u.hpText = this.add.text(x-24,y+14, `${u.hp}/${u.maxHp}`, {fontSize:'12px', color:'#ff0'}).setDepth(3);
+    u.sprite.on('pointerdown', ()=>this.onUnitClick(u));
+  }
+  onUnitClick(u){ if(globalState.turn==='enemy') return; if(u.owner!=='player') return; this.selected = u; this.updateInfo(); }
+  onTileClick(c,r){ if(globalState.turn==='enemy') return; if(this.selected){ const unit = this.getUnitAt(c,r); const man = Math.abs(this.selected.x-c)+Math.abs(this.selected.y-r);
+      if(unit && unit.owner==='enemy' && man<=this.selected.range){ this.attack(this.selected, unit); this.endPlayerAction(this.selected); }
+      else if(!unit && man<=this.selected.move){ this.moveUnit(this.selected,c,r); this.endPlayerAction(this.selected); }
     }
   }
-}
-
-function spawnInitialFormation(){
-  state.units = [];
-  let id=1;
-  // player pieces (default formation)
-  const playerFormation = [
-    {type:'rook', x:0,y:7}, {type:'pawn', x:1,y:7}, {type:'archer', x:2,y:7}, {type:'king', x:4,y:7}
-  ];
-  for(const p of playerFormation){
-    const u=new Unit(id++,'player',p.x,p.y,p.type);
-    state.units.push(u);
-  }
-  // spawn enemies based on wave
-  spawnWave(state.wave, id);
-  renderUnits();
-}
-
-function spawnWave(wave, startingId=100){
-  // increase difficulty per wave: more enemies and higher chance of affix
-  const baseEnemies = 3 + Math.min(6, Math.floor(wave/2));
-  let id = startingId;
-  const affixProb = Math.min(0.5, 0.1 + 0.03*(wave-1));
-  for(let i=0;i<baseEnemies;i++){
-    // random type
-    const types=['pawn','guardian','archer'];
-    const type = types[Math.floor(Math.random()*types.length)];
-    const x = 7 - i; const y = 0; // spawn top row
-    const affix = (Math.random()<affixProb)?randomAffixForWave(wave):null;
-    const u=new Unit(id++,'enemy',x,y,type,affix);
-    if (affix) u.affixes.push(affix);
-    state.units.push(u);
-  }
-  // maybe an elite
-  if (wave%5==0){ const u=new Unit(id++,'enemy',3,0,'rook', randomAffixForWave(wave)); u.maxHp*=1.5; u.hp=u.maxHp; state.units.push(u);} 
-}
-
-function randomAffixForWave(wave){
-  // simple affix: doubleMove, resistOnce, extraHp
-  const list = ['doubleMove','resistOnce','+2hp'];
-  return list[Math.floor(Math.random()*list.length)];
-}
-
-function renderUnits(){
-  // remove old sprites
-  if(!scene.unitsGroup) scene.unitsGroup = scene.add.group();
-  scene.unitsGroup.clear(true,true);
-  for(const u of state.units){
-    const x = u.x*TILE + TILE/2 + 32;
-    const y = u.y*TILE + TILE/2 + 80;
-    const color = u.isPlayer()?COLORS.player:COLORS.enemy;
-    const rect = scene.add.rectangle(x,y,TILE-8,TILE-8,color).setOrigin(0.5);
-    rect.setStrokeStyle(2,0x000000);
-    const hpText = scene.add.text(x-20,y-24,`${u.hp}/${u.maxHp}`,{fontSize:'12px',color:'#fff'}).setDepth(2);
-    const idText = scene.add.text(x-20,y+6,`${u.type}`,{fontSize:'10px',color:'#eee'}).setDepth(2);
-    rect.setData('unitId', u.id);
-
-    rect.setInteractive();
-    rect.on('pointerdown', ()=>onUnitClick(u.id));
-    u.sprite = rect;
-    u.hpText = hpText; u.idText = idText;
-    scene.unitsGroup.addMultiple([rect,hpText,idText]);
-  }
-}
-
-function getUnitAt(x,y){ return state.units.find(u=>u.x===x && u.y===y); }
-
-function onTileClick(c,r){
-  if(state.turn!=='player') return;
-  const sel = state.selected;
-  if(!sel) return;
-  // if tile has enemy and in range -> attack
-  const unit = getUnitAt(c,r);
-  if(unit && unit.owner==='enemy'){
-    const attacker = sel;
-    const manhattan = Math.abs(attacker.x-c)+Math.abs(attacker.y-r);
-    if(manhattan<=attacker.range){
-      attack(attacker, unit);
-      afterPlayerAction(attacker);
-    } else {
-      // do nothing
-    }
-    return;
-  }
-  // empty tile -> move if in range
-  const attacker = sel;
-  const manhattan = Math.abs(attacker.x-c)+Math.abs(attacker.y-r);
-  if(manhattan<=attacker.move){
-    moveUnit(attacker,c,r);
-    afterPlayerAction(attacker);
-  }
-}
-
-function onUnitClick(id){
-  if(state.turn!=='player') return;
-  const u = state.units.find(x=>x.id===id);
-  if(u.owner!=='player') return;
-  state.selected = u;
-  document.getElementById('selected').innerText = `${u.type} (${u.hp}/${u.maxHp})`;
-}
-
-function moveUnit(u, x, y){ u.x = x; u.y = y; renderUnits(); }
-
-function attack(attacker, target){
-  let dmg = attacker.damage;
-  // apply armor
-  if(target.armor) dmg = Math.max(0, dmg - target.armor);
-  target.hp -= dmg;
-  if(target.hp<=0){
-    // killed
-    const wasKing = (target.type==='king');
-    state.units = state.units.filter(x=>x!==target);
-    renderUnits();
-    if(wasKing){
-      // if player killed enemy king -> check win
-      checkAfterKill();
-    }
-  } else {
-    renderUnits();
-  }
-}
-
-function afterPlayerAction(unit){
-  unit.hasActed = true;
-  // if unit has doubleMove affix or consumable allow second action but check anti-mate
-  let allowSecond = false;
-  if(unit.affixes.includes('doubleMove') || unit.consumables.doubleTurn>0) allowSecond = true;
-  if(allowSecond){
-    // offer to use second action
-    // simplified: prompt user to click again; but if the second action would directly kill the king and anti-mate denies it, block.
-    // We'll let player attempt second action; on attempting to kill king we'll simulate defense.
-  }
-  endPlayerTurnIfAllActed();
-}
-
-function endPlayerTurnIfAllActed(){
-  const remaining = state.units.filter(u=>u.owner==='player' && !u.hasActed);
-  if(remaining.length===0){
-    // reset flags then enemy turn
-    for(const u of state.units) u.hasActed=false;
-    state.turn='enemy'; document.getElementById('turn').innerText='Enemigos';
-    setTimeout(enemyTurn,300);
-  }
-}
-
-function enemyTurn(){
-  // simple AI: for each enemy try attack if adjacent, else move towards closest player unit
-  const enemies = state.units.filter(u=>u.owner==='enemy');
-  const players = state.units.filter(u=>u.owner==='player');
-  for(const e of enemies){
-    if(!players.length) break;
-    // find adjacent player
-    const adj = players.find(p=>Math.abs(p.x-e.x)+Math.abs(p.y-e.y)<=e.range);
-    if(adj){ adj.hp -= e.damage; if(adj.hp<=0){ state.units = state.units.filter(u=>u!==adj); } renderUnits();
-    } else {
-      // move towards closest
-      let closest = players[0]; let md=dist(e,closest);
-      for(const p of players){ const d = dist(e,p); if(d<md){ md=d; closest=p; }}
-      // step towards
-      const dx = (closest.x>e.x)?1:((closest.x<e.x)?-1:0);
-      const dy = (closest.y>e.y)?1:((closest.y<e.y)?-1:0);
-      // try horizontal move first
-      let nx=e.x+dx, ny=e.y;
-      if(!getUnitAt(nx,ny) && nx>=0 && nx<COLS) { e.x=nx; }
-      else { nx=e.x; ny=e.y+dy; if(!getUnitAt(nx,ny) && ny>=0 && ny<ROWS) e.y=ny; }
-      renderUnits();
+  getUnitAt(x,y){ return this.units.find(u=>u.x===x && u.y===y); }
+  moveUnit(u,c,r){ u.x=c; u.y=r; this.renderAllUnits(); }
+  attack(att, tgt){ let dmg = att.damage; if(tgt.armor) dmg = Math.max(0, dmg-tgt.armor); tgt.hp -= dmg; if(tgt.hp<=0){ const wasKing = tgt.type==='king'; this.units = this.units.filter(x=>x!==tgt); this.renderAllUnits(); if(wasKing) this.onEnemyKingKilled(); } else this.renderAllUnits(); }
+  onEnemyKingKilled(){ // treat as wave cleared
+    this.waveCleared(); }
+  endPlayerAction(u){ u.hasActed=true; // check if all acted
+    const remaining = this.units.filter(x=>x.owner==='player' && !x.hasActed);
+    if(remaining.length===0){ // enemy turn
+      this.units.forEach(x=>x.hasActed=false);
+      globalState.turn='enemy'; setTimeout(()=>this.enemyTurn(),300);
     }
   }
-  // enemy done
-  state.turn='player'; document.getElementById('turn').innerText='Jugador';
-  checkWaveCleared();
-}
-
-function checkWaveCleared(){
-  const enemies = state.units.filter(u=>u.owner==='enemy');
-  if(enemies.length===0){
-    // reward gold and open shop
-    const reward = 50 + 10*state.wave;
-    state.gold += reward; document.getElementById('gold').innerText=state.gold;
-    openShop();
+  enemyTurn(){ const enemies = this.units.filter(u=>u.owner==='enemy'); const players = this.units.filter(u=>u.owner==='player');
+    for(const e of enemies){ if(players.length===0) break; const adj = players.find(p=>Math.abs(p.x-e.x)+Math.abs(p.y-e.y)<=e.range); if(adj){ adj.hp -= e.damage; if(adj.hp<=0) this.units = this.units.filter(u=>u!==adj); this.renderAllUnits(); } else { let closest=players[0]; let md=Math.abs(closest.x-e.x)+Math.abs(closest.y-e.y); for(const p of players){ const d=Math.abs(p.x-e.x)+Math.abs(p.y-e.y); if(d<md){ md=d; closest=p; }} const dx=(closest.x>e.x)?1:((closest.x<e.x)?-1:0); const dy=(closest.y>e.y)?1:((closest.y<e.y)?-1:0); let nx=e.x+dx, ny=e.y; if(!this.getUnitAt(nx,ny) && nx>=0 && nx<COLS){ e.x=nx; } else { nx=e.x; ny=e.y+dy; if(!this.getUnitAt(nx,ny) && ny>=0 && ny<ROWS) e.y=ny; } this.renderAllUnits(); } }
+    globalState.turn='player'; updateTopbar(); this.checkWaveCleared(); }
+  renderAllUnits(){ // clear and redraw
+    this.children.list.filter(o=>o.type==='Text' || o.type==='Image').forEach(()=>{}); // noop guard
+    // destroy existing unit texts
+    for(const u of this.units){ if(u.sprite) u.sprite.destroy(); if(u.hpText) u.hpText.destroy(); }
+    for(const u of this.units) this.renderUnit(u);
+    this.updateInfo();
   }
+  checkWaveCleared(){ const enemies = this.units.filter(u=>u.owner==='enemy'); if(enemies.length===0){ this.waveCleared(); } }
+  waveCleared(){ const reward = 50 + 15*(globalState.wave||1); globalState.gold += reward; updateTopbar(); showInGameModal(`Has limpiado la oleada. Ganaste ${reward} gold.`); }
 }
 
-function checkAfterKill(){
-  // if enemy king died, treat as wave clear
-  checkWaveCleared();
+// --- Helper UI / Modals ---
+function updateTopbar(){ document.getElementById('gold').innerText = globalState.gold; document.getElementById('wave').innerText = globalState.wave || 0; }
+
+function showInGameModal(msg){ const m=document.getElementById('inGameModal'); document.getElementById('modalTitle').innerText='Oleada completada'; document.getElementById('modalBody').innerText=msg; m.style.display='block'; document.getElementById('modalContinue').onclick = ()=>{ m.style.display='none'; globalState.wave = (globalState.wave||0)+1; startNextWave(); };
+  document.getElementById('modalShop').onclick = ()=>{ m.style.display='none'; openPermShop(true); };
+  document.getElementById('modalMenu').onclick = ()=>{ m.style.display='none'; // return to menu
+    globalState.wave=0; savePermanents(); game.scene.stop('GameScene'); game.scene.start('MenuScene'); document.getElementById('menuUI').style.display='flex'; } }
+
+function openPermShop(fromInGame=false){ const modal = document.getElementById('permShop'); const offersDiv = document.getElementById('permOffers'); offersDiv.innerHTML=''; // simple permanent offers
+  const offers = [ {id:'p_hp', name:'+1 HP base (perm)', desc:'Aumenta +1 HP base para todas las unidades en futuras runs', cost:200}, {id:'p_gold', name:'+20% oro por oleada', desc:'Recibirás más oro al limpiar oleadas', cost:350}, {id:'p_upgrade', name:'Mejora de pieza (perm)', desc:'Mejora 1 pieza aleatoria tuya un nivel (sin saltos)', cost:300} ];
+  offers.forEach(o=>{ const d=document.createElement('div'); d.className='offer'; d.innerHTML=`<strong>${o.name}</strong><div style="font-size:12px">${o.desc}</div><div>Coste: ${o.cost}g</div>`; const btn=document.createElement('button'); btn.innerText='Comprar'; btn.onclick=()=>{ if(globalState.gold<o.cost){ alert('No tienes oro'); return; } globalState.gold-=o.cost; applyPermanentOffer(o.id); updateTopbar(); renderPermOffers(); savePermanents(); alert('Comprado: '+o.name); }; d.appendChild(btn); offersDiv.appendChild(d); });
+  function renderPermOffers(){ offersDiv.childNodes.forEach(n=>{}); }
+  modal.style.display='block'; document.getElementById('permClose').onclick=()=>{ modal.style.display='none'; if(fromInGame) document.getElementById('inGameModal').style.display='block'; } }
+
+function applyPermanentOffer(id){ if(!globalState.permanents) globalState.permanents={}; if(id==='p_hp'){ globalState.permanents['+1hpAll'] = (globalState.permanents['+1hpAll']||0) + 1; }
+  if(id==='p_gold'){ globalState.permanents['goldBoost'] = (globalState.permanents['goldBoost']||0) + 0.2; }
+  if(id==='p_upgrade'){ // upgrade one random player piece one tier
+    upgradeRandomPiece('player'); }
+  savePermanents(); }
+
+function upgradeRandomPiece(owner){ // find pieces of owner that are not queen
+  const scene = game.scene.keys['GameScene']; if(!scene) return; const pieces = scene.units.filter(u=>u.owner===owner);
+  // map types to tier index (we consider pawn->knight->bishop->rook->queen). If piece is lower than queen, upgrade to next.
+  const candidates = pieces.filter(p=>TIER_ORDER.indexOf(p.type)>=0 && TIER_ORDER.indexOf(p.type) < TIER_ORDER.length-1);
+  if(candidates.length===0){ alert('No hay piezas elegibles para mejorar'); return; }
+  // pick lowest tier pieces first
+  candidates.sort((a,b)=>TIER_ORDER.indexOf(a.type)-TIER_ORDER.indexOf(b.type));
+  const target = candidates[0]; const curIdx = TIER_ORDER.indexOf(target.type); const newType = TIER_ORDER[curIdx+1]; target.type = newType; // hp/stats adjust
+  // reinitialize stats
+  const newUnit = new Unit(target.id, target.owner, target.x, target.y, target.type);
+  // copy over id and properties
+  target.maxHp = newUnit.maxHp; target.hp = target.maxHp; target.damage = newUnit.damage; target.move = newUnit.move; target.range = newUnit.range;
+  // re-render
+  scene.renderAllUnits(); alert(`Tu ${TIER_ORDER[curIdx]} fue mejorado a ${newType}`);
 }
 
-// --- Shop logic (simple modal) ---
-let currentOffers = [];
-function openShop(){
-  generateOffers();
-  renderShop();
-  document.getElementById('shopModal').style.display='block';
-}
+function startNextWave(){ // spawn additional enemies on top rows to escalate difficulty
+  const scene = game.scene.keys['GameScene']; if(!scene) return;
+  // spawn extra enemies based on wave
+  const count = 2 + Math.min(6, Math.floor((globalState.wave||1)/2));
+  for(let i=0;i<count;i++){ const type = (i%3===0)?'pawn':(i%3===1)?'knight':'bishop'; const x = (i%8); scene.spawnUnit('enemy', x, 0, type); }
+  scene.renderAllUnits(); updateTopbar(); }
 
-function generateOffers(){
-  currentOffers = [];
-  for(let i=0;i<3;i++){
-    const r = Math.random();
-    let rarity='common'; if(r>0.9) rarity='epic'; else if(r>0.65) rarity='rare';
-    const offer = randomOfferByRarity(rarity);
-    currentOffers.push(offer);
-  }
-}
-
-function randomOfferByRarity(r){
-  if(r==='common'){
-    const pool = [ {type:'heal', val:6, cost:30, name:'Cura 6 HP'}, {type:'affixRandom', affix:'+1hp', cost:40, name:'Pequeño HP extra'} ];
-    return {...pool[Math.floor(Math.random()*pool.length)], rarity:r};
-  }
-  if(r==='rare'){
-    const pool = [ {type:'affixRandom', affix:'doubleMove', cost:90, name:'Mov. doble (raro)'}, {type:'consumable',consumable:'doubleTurn',cost:100,name:'Doble Turno (1 uso)'} ];
-    return {...pool[Math.floor(Math.random()*pool.length)], rarity:r};
-  }
-  // epic
-  const pool = [ {type:'affixRandom', affix:'resistOnce', cost:280, name:'Resistencia (épico)'}, {type:'perm', effect:'+1maxhpAll', cost:400, name:'+1 HP base (perm)'} ];
-  return {...pool[Math.floor(Math.random()*pool.length)], rarity:r};
-}
-
-function renderShop(){
-  const offersDiv = document.getElementById('offers'); offersDiv.innerHTML='';
-  currentOffers.forEach((o,idx)=>{
-    const d = document.createElement('div'); d.className='offer';
-    const title = document.createElement('div'); title.innerHTML=`<strong class='rarity-${o.rarity}'>${o.name}</strong>`;
-    const desc = document.createElement('div'); desc.innerText = `Coste: ${o.cost}g`;
-    const btn = document.createElement('button'); btn.innerText='Comprar'; btn.onclick=()=>buyOffer(idx);
-    d.appendChild(title); d.appendChild(desc); d.appendChild(btn);
-    offersDiv.appendChild(d);
-  });
-}
-
-function buyOffer(idx){
-  const o = currentOffers[idx];
-  if(state.gold < o.cost){ alert('No tienes oro suficiente'); return; }
-  state.gold -= o.cost; document.getElementById('gold').innerText = state.gold;
-  // apply offer
-  if(o.type==='heal'){ // choose unit to heal - pick first player unit with missing HP
-    const p = state.units.find(u=>u.owner==='player' && u.hp < u.maxHp);
-    if(p) { p.hp = Math.min(p.maxHp, p.hp + o.val); renderUnits(); }
-  } else if(o.type==='affixRandom'){
-    // pick a random player unit and give affix
-    const list = state.units.filter(u=>u.owner==='player');
-    if(list.length){ const u = list[Math.floor(Math.random()*list.length)]; u.affixes.push(o.affix); alert(`${u.type} recibió ${o.affix}`); renderUnits(); }
-  } else if(o.type==='consumable'){ const ulist = state.units.filter(u=>u.owner==='player'); if(ulist.length){ ulist[0].consumables[o.consumable] = (ulist[0].consumables[o.consumable]||0) + 1; alert(`${ulist[0].type} obtuvo consumible ${o.consumable}`); }}
-  else if(o.type==='perm'){ alert('Mejora permanente comprada (aplicada en futuras runs)'); }
-  // close shop if desired
-}
-
-function rerollShop(){ if(state.gold<30){ alert('No tienes oro'); return; } state.gold-=30; document.getElementById('gold').innerText=state.gold; generateOffers(); renderShop(); }
-
-// UI events
+// --- Boot game ---
 window.onload = ()=>{
-  const config = { type: Phaser.AUTO, width: 640, height: 640, parent: 'game-container', backgroundColor:'#222', scene: { preload: preload, create: create, update: update } };
+  loadPermanents(); updateTopbar();
+  const config = { type: Phaser.AUTO, width: 800, height: 720, parent: 'game-container', backgroundColor:'#111', scene: [MenuScene, GameScene] };
   game = new Phaser.Game(config);
-  document.getElementById('shopBtn').onclick = ()=>{ openShop(); };
-  document.getElementById('rerollBtn').onclick = ()=>{ rerollShop(); };
-  document.getElementById('retireBtn').onclick = ()=>{ if(confirm('Retirarte y terminar la run?')) { alert('Te retiras. Guardando oro parcial. (Demo: termina run)'); location.reload(); }};
-  document.getElementById('shopClose').onclick = ()=>{ document.getElementById('shopModal').style.display='none'; nextWave(); };
-}
-
-function preload(){ }
-function create(){ scene = this; createScene(); spawnInitialFormation(); document.getElementById('gold').innerText=state.gold; document.getElementById('wave').innerText=state.wave; }
-function update(){ }
-
-function nextWave(){
-  state.wave += 1; document.getElementById('wave').innerText=state.wave;
-  // spawn next wave respecting existing player units
-  spawnWave(state.wave, 200 + state.wave*10);
-  renderUnits();
-}
+};
 
 </script>
 </body>

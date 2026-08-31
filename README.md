@@ -1,28 +1,22 @@
-# Chess Roguelike Prototype
+# Chess Roguelike Prototype (v2)
 
-Demo inicial en Phaser 3: tablero 8x8, unidades con HP/daño, IA básica, tienda con 3 ofertas aleatorias y reroll.
+Actualización: interfaz mejorada, menú principal, tienda permanente, y setup completo de ajedrez.
 
-Características implementadas en esta primera versión:
-- Tablero 8x8 con interacción.
-- Unidades (jugador/enemigo) con HP, daño y tipos básicos (king, rook, pawn, archer, guardian).
-- Movimiento y ataque básicos (ataques cuerpo a cuerpo o rango según unidad).
-- Sistema de oleadas: al despejar enemigos aparece la tienda y se otorga oro.
-- Tienda con 3 ofertas aleatorias (común/raro/épico), posibilidad de comprar y de reroll por 30g.
-- Affixes simples que pueden aplicarse a unidades (doubleMove, resistOnce, +2hp).
+Novedades implementadas:
+- Menú con opciones: Jugar y Tienda (permanentes).
+- Gold y Wave mostrados en la barra superior.
+- Tablero completo con la formación inicial estándar: peones en fila, torres, caballos, alfiles, reina y rey.
+- Piezas renderizadas usando caracteres Unicode de ajedrez para aspecto 2D más cercano al real.
+- Después de limpiar una oleada aparece un modal que permite: ir a Tienda permanente, continuar a la siguiente oleada o volver al menú.
+- Tienda permanente guarda mejoras en localStorage: +1 HP base para todas las unidades, +20% oro por oleada (placeholder), y una opción para mejorar una pieza aleatoria un nivel (sin saltos en la escala).
+- Implementación de escala de mejoras por niveles: pawn -> knight -> bishop -> rook -> queen. La mejora avanza solo un nivel a la vez.
 
-Limitaciones importantes (por ahora):
-- La "anti-mate inteligente" y validación completa de sub-acciones está simplificada: la demo permite affixes y acciones dobles a nivel básico, pero la simulación completa de defensas entre sub-acciones queda limitada en esta primera iteración.
-- IA muy simple (mover hacia jugador o atacar si puede).
-- Arte placeholder (rectángulos y texto). Recomendado reemplazar por sprites cuando se avance.
+Cómo probar
+- Abrir `index.html` en un navegador moderno o servir con un servidor estatico.
 
-Cómo ejecutar
-1. Abrir `index.html` en un navegador moderno. Si hay problemas con recursos bloqueados vía `file://`, sirve el directorio con un servidor estático (por ejemplo `npx http-server` o `python -m http.server`).
-2. Alternativamente, habilitar GitHub Pages en el repositorio para servir `index.html`.
+Limitaciones y próximos pasos
+- Aún queda por integrar completamente la anti-mate 'inteligente' entre subacciones; esta versión prioriza la UI, flujo y persistencia de permanentes.
+- IA y balance son básicos.
+- Arte aún es placeholder (unicode glyphs). Podemos reemplazar por sprites SVG o PNG si quieres un look más consistente.
 
-Siguientes pasos sugeridos
-- Completar la validación "anti-mate inteligente": simular defensas (movimiento del rey, intervención de aliados) antes de permitir sub-acciones que puedan causar mate sin respuesta.
-- Añadir sistema de guardado de mejoras permanentes entre runs.
-- Mejorar IA y añadir más tipos de affixes y raridades.
-- Sustituir placeholders por pixel-art y añadir audio.
 
-Licencia: MIT
