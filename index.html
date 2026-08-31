@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
     body { margin:0; background:#111; color:#eee; font-family: Arial, Helvetica, sans-serif; }
-    #game-container { margin: 12px auto; width: 800px; }
+    #game-container { margin: 12px auto; width: 800px; min-height:480px }
     .topbar { width:800px; margin:8px auto; display:flex; justify-content:space-between; align-items:center }
     .btn { background:#2a7; border:none; padding:8px 12px; cursor:pointer; color:#042 }
     .btn.warn { background:#e63; color:#420 }
@@ -18,13 +18,25 @@
     .menuBox { background:#141414; padding:16px; border:1px solid #333 }
     /* tooltip */
     #tooltip { position:fixed; pointer-events:none; background:#222; color:#fff; padding:6px 8px; border:1px solid #444; display:none; z-index:50; font-size:12px }
+
+    /* fallback DOM board styles */
+    #fallbackBoard { width: 576px; margin: 12px auto; }
+    #fallbackBoard table { border-collapse: collapse; margin: 0 auto; }
+    #fallbackBoard td { width:72px; height:72px; text-align:center; vertical-align:middle; font-size:36px; border:1px solid #222; }
+    .light { background: #f0d9b5; color:#111 }
+    .dark { background: #b58863; color:#111 }
+    .selected { outline: 3px solid #0f0 }
+    #fallbackUI { width:800px; margin:8px auto; display:flex; justify-content:space-between }
+
+    /* small responsive tweak */
+    @media (max-width:820px){ #game-container, #menuUI { width:100%; } .topbar { width:100%; padding:0 10px; box-sizing:border-box } }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
 </head>
 <body>
   <div id="tooltip"></div>
   <div class="topbar">
-    <div style="padding-left:12px">Gold: <span id="gold">0</span></div>
+    <div style="padding-left:12px">Banco: <span id="bank">0</span>  —  Run Gold: <span id="runGold">0</span></div>
     <div style="padding-right:12px">Wave: <span id="wave">0</span></div>
   </div>
 
@@ -37,7 +49,7 @@
         <button id="playBtn" class="btn">Jugar</button>
         <button id="shopMainBtn" class="btn">Tienda (Permanentes)</button>
       </div>
-      <p style="font-size:12px">Demo: sprites 2D (SVG) para piezas, interfaz mejorada (resaltado de rangos, animaciones).</p>
+      <p style="font-size:12px">Demo: sprites 2D (SVG) para piezas, interfaz mejorada (resaltado de rangos, animaciones). Si tu dispositivo no carga Phaser, se mostrará un tablero simplificado para poder jugar.</p>
     </div>
   </div>
 
@@ -59,141 +71,171 @@
     </div>
   </div>
 
+  <!-- Fallback DOM board container (hidden unless Phaser fails) -->
+  <div id="fallbackRoot" style="display:none;">
+    <div id="fallbackUI">
+      <div>Banco: <span id="fbBank">0</span></div>
+      <div>Run Gold: <span id="fbRun">0</span></div>
+      <div><button id="fbMenu" class="btn">Volver al menú</button></div>
+    </div>
+    <div id="fallbackBoard"></div>
+    <div style="text-align:center;margin-top:8px"><button id="fbEndTurn" class="btn">Terminar Turno</button></div>
+    <div style="text-align:center;margin-top:8px"><small>Controles: toca una pieza tuya para seleccionarla, luego toca celda para mover/atacar.</small></div>
+  </div>
+
 <script>
-// Phaser Chess Roguelike v2 - UI & sprites + improved UX
+// Phaser Chess Roguelike v2 - with DOM fallback and run/bank gold separation
 const TILE=72, COLS=8, ROWS=8;
 let game, activeScene;
-let globalState = { gold:0, wave:0, permanents: {}, turn:'player' };
+let globalState = { bank:0, runGold:0, wave:0, permanents: {}, turn:'player' };
 const TIER_ORDER = ['pawn','knight','bishop','rook','queen'];
 const PIECE_KEYS = ['king','queen','rook','bishop','knight','pawn'];
+const PIECE_GLYPHS = {
+  player: { king: '♔', queen:'♕', rook:'♖', bishop:'♗', knight:'♘', pawn:'♙' },
+  enemy:  { king: '♚', queen:'♛', rook:'♜', bishop:'♝', knight:'♞', pawn:'♟' }
+};
 
-// SVG generators for simple 2D piece sprites (white and black variants)
-function svgPiece(type, color){
-  // basic stylized piece using shapes; color e.g. '#ffffff' or '#000000'
-  const base = `#${color.replace('#','')}`;
-  // simple shapes by type
-  let inner='';
-  if(type==='pawn') inner = `<circle cx='32' cy='22' r='10' fill='${base}' stroke='#000' stroke-width='2'/><rect x='22' y='36' width='20' height='8' fill='${base}' stroke='#000' stroke-width='2' rx='3'/>`;
+function loadBank(){ const s = localStorage.getItem('chessrogue_bank'); globalState.bank = s?parseInt(s,10):0; }
+function saveBank(){ localStorage.setItem('chessrogue_bank', String(Math.floor(globalState.bank||0))); }
+
+function savePermanents(){ localStorage.setItem('chessrogue_perms', JSON.stringify(globalState.permanents)); }
+function loadPermanents(){ const s = localStorage.getItem('chessrogue_perms'); if(s) globalState.permanents = JSON.parse(s); }
+
+// --- Phaser implementation ---
+function initPhaser(){
+  try{
+    const config = { type: Phaser.AUTO, width: 800, height: 720, parent: 'game-container', backgroundColor:'#111', scene: [MenuScene, GameScene] };
+    game = new Phaser.Game(config);
+    return true;
+  } catch(e){ console.warn('Phaser init failed:', e); return false; }
+}
+
+// --- DOM fallback implementation ---
+function initFallback(){
+  document.getElementById('game-container').style.display='none';
+  const root = document.getElementById('fallbackRoot'); root.style.display='block';
+  loadBank(); loadPermanents();
+  const state = { units: [], selected:null, runGold:0, bank: globalState.bank, wave:1, turn:'player' };
+  document.getElementById('fbBank').innerText = state.bank; document.getElementById('fbRun').innerText = state.runGold;
+  let id=1;
+  const back = ['rook','knight','bishop','queen','king','bishop','knight','rook'];
+  for(let c=0;c<8;c++){ state.units.push({id:id++, owner:'player', x:c, y:7, type:back[c], hp:10, maxHp:10, dmg:3, move:1, range:1}); }
+  for(let c=0;c<8;c++){ state.units.push({id:id++, owner:'player', x:c, y:6, type:'pawn', hp:6, maxHp:6, dmg:2, move:1, range:1}); }
+  for(let c=0;c<8;c++){ state.units.push({id:id++, owner:'enemy', x:c, y:0, type:back[c], hp:10, maxHp:10, dmg:3, move:1, range:1}); }
+  for(let c=0;c<8;c++){ state.units.push({id:id++, owner:'enemy', x:c, y:1, type:'pawn', hp:6, maxHp:6, dmg:2, move:1, range:1}); }
+
+  function renderBoard(){
+    const container = document.getElementById('fallbackBoard'); container.innerHTML = '';
+    const table = document.createElement('table');
+    for(let r=0;r<8;r++){
+      const tr = document.createElement('tr');
+      for(let c=0;c<8;c++){
+        const td = document.createElement('td');
+        td.dataset.x = c; td.dataset.y = r;
+        const light = ((r+c)%2==0);
+        td.className = light ? 'light' : 'dark';
+        const unit = state.units.find(u=>u.x==c && u.y==r);
+        if(unit){ td.innerText = PIECE_GLYPHS[unit.owner][unit.type] || '?'; td.dataset.unitId = unit.id; }
+        td.onclick = ()=>onCellClick(c,r,td);
+        tr.appendChild(td);
+      }
+      table.appendChild(tr);
+    }
+    container.appendChild(table);
+    updateUI();
+  }
+
+  function updateUI(){ document.getElementById('fbBank').innerText = state.bank; document.getElementById('fbRun').innerText = state.runGold; }
+
+  function onCellClick(x,y,cell){ const unit = state.units.find(u=>u.x==x && u.y==y);
+    if(state.selected){ const att = state.selected; const man = Math.abs(att.x-x)+Math.abs(att.y-y);
+      if(unit && unit.owner==='enemy' && man<=att.range){ unit.hp -= att.dmg; if(unit.hp<=0){ state.units = state.units.filter(u=>u.id!==unit.id); } state.selected=null; renderBoard(); checkWaveCleared(); return; }
+      else if(!unit && man<=att.move){ att.x=x; att.y=y; state.selected=null; renderBoard(); endPlayerTurnIfAllActed(); return; }
+      else { if(unit && unit.owner==='player'){ state.selected = unit; highlightSelected(); } }
+    } else { if(unit && unit.owner==='player'){ state.selected = unit; highlightSelected(); } }
+  }
+
+  function highlightSelected(){ renderBoard(); if(!state.selected) return; const cells = document.querySelectorAll('#fallbackBoard td'); cells.forEach(td=>{ const cx=parseInt(td.dataset.x), cy=parseInt(td.dataset.y); const man = Math.abs(state.selected.x-cx)+Math.abs(state.selected.y-cy); if(man<=state.selected.move) td.classList.add('selected'); }); }
+
+  function endPlayerTurnIfAllActed(){ setTimeout(enemyTurn,300); }
+
+  function enemyTurn(){ const enemies = state.units.filter(u=>u.owner==='enemy'); const players = state.units.filter(u=>u.owner==='player');
+    for(const e of enemies){ if(players.length===0) break; const adj = players.find(p=>Math.abs(p.x-e.x)+Math.abs(p.y-e.y)<=e.range); if(adj){ adj.hp -= e.dmg; if(adj.hp<=0) state.units = state.units.filter(u=>u.id!==adj.id); } else { let closest=players[0]; let md=Math.abs(closest.x-e.x)+Math.abs(closest.y-e.y); for(const p of players){ const d=Math.abs(p.x-e.x)+Math.abs(p.y-e.y); if(d<md){ md=d; closest=p; }} const dx=(closest.x>e.x)?1:((closest.x<e.x)?-1:0); const dy=(closest.y>e.y)?1:((closest.y<e.y)?-1:0); let nx=e.x+dx, ny=e.y; if(!state.units.find(u=>u.x==nx && u.y==ny) && nx>=0 && nx<COLS){ e.x=nx; } else { nx=e.x; ny=e.y+dy; if(!state.units.find(u=>u.x==nx && u.y==ny) && ny>=0 && ny<ROWS) e.y=ny; } } }
+    renderBoard(); checkWaveCleared(); checkPlayerDefeated(); }
+
+  function checkWaveCleared(){ const enemies = state.units.filter(u=>u.owner==='enemy'); if(enemies.length===0){ const reward = 50 + 15*(state.wave||1); state.runGold += reward; alert('Oleada limpiada - ganaste ' + reward + ' gold (run)'); const next = confirm('Seguir a la siguiente oleada? (Aceptar) Ir a tienda permanente/retirarte? (Cancelar)'); if(next){ state.wave++; spawnNextWave(); } else { // retire: offer to bank 50%
+          const bankChoice = confirm('¿Deseas convertir el 50% de tu oro de run a banco permanente?'); if(bankChoice){ const add = Math.floor(state.runGold*0.5); state.bank += add; saveBank(); alert('Se han transferido ' + add + ' gold al banco permanente.'); }
+          // reset run gold and go to menu
+          state.runGold = 0; saveBank(); location.reload(); } } }
+
+  function checkPlayerDefeated(){ const players = state.units.filter(u=>u.owner==='player'); if(players.length===0){ alert('Has sido derrotado. Se reiniciará la oleada y perderás el oro de la run.'); // lose run gold, keep bank
+      state.runGold = 0; state.wave = 1; saveBank(); location.reload(); } }
+
+  function spawnNextWave(){ const count = 2 + Math.min(6, Math.floor(state.wave/2)); let id = Math.max(1, ...state.units.map(u=>u.id))+1; for(let i=0;i<count;i++){ const type = (i%3===0)?'pawn':(i%3===1)?'knight':'bishop'; const x=i%8; state.units.push({id:id++, owner:'enemy', x:x, y:0, type:type, hp:6, maxHp:6, dmg:2, move:1, range:1}); } renderBoard(); }
+
+  document.getElementById('fbEndTurn').onclick = ()=>{ enemyTurn(); };
+  document.getElementById('fbMenu').onclick = ()=>{ // when returning to menu from fallback: offer to save 50%
+    if(state.runGold>0){ const bankChoice = confirm('¿Deseas convertir el 50% de tu oro de run a banco permanente antes de volver al menú?'); if(bankChoice){ const add = Math.floor(state.runGold*0.5); state.bank += add; localStorage.setItem('chessrogue_bank', String(state.bank)); alert('Se han transferido ' + add + ' gold al banco permanente.'); } }
+    location.reload(); };
+  renderBoard();
+}
+
+// --- Scenes (Phaser) ---
+class MenuScene extends Phaser.Scene { constructor(){ super({key:'MenuScene'}); } preload(){} create(){ activeScene=this; document.getElementById('menuUI').style.display='flex'; updateTopbar(); // attach handlers
+    document.getElementById('playBtn').onclick = ()=>{ // if Phaser game exists and canvas created -> start scene; else fallback
+      if(window.game && document.querySelector('canvas')){ game.scene.start('GameScene'); document.getElementById('menuUI').style.display='none'; }
+      else { // attempt to init Phaser and then verify
+        const ok = initPhaser(); setTimeout(()=>{ if(window.game && document.querySelector('canvas')){ game.scene.start('GameScene'); document.getElementById('menuUI').style.display='none'; } else { initFallback(); } }, 600);
+      }
+    };
+    document.getElementById('shopMainBtn').onclick = ()=>{ openPermShop(); };
+  } }
+
+class GameScene extends Phaser.Scene { constructor(){ super({key:'GameScene'}); } preload(){ for(const owner of ['player','enemy']){ const color = owner==='player' ? '#ffffff' : '#000000'; for(const key of PIECE_KEYS){ const svg = svgPiece(key, color); const uri = 'data:image/svg+xml;utf8,' + encodeURIComponent(svg); this.load.image(`${owner}_${key}`, uri); } } } create(){ activeScene=this; document.getElementById('menuUI').style.display='none'; this.boardGroup = this.add.group(); this.units = []; this.unitId = 1; this.graphics = this.add.graphics(); this.highlightGroup = this.add.group(); const offsetX = 16, offsetY = 64; this.offsetX = offsetX; this.offsetY = offsetY; this.tileSprites=[]; for(let r=0;r<ROWS;r++){ this.tileSprites[r]=[]; for(let c=0;c<COLS;c++){ const color = ((r+c)%2==0)?0xd9d9d9:0x666666; const x = c*TILE + TILE/2 + offsetX; const y = r*TILE + TILE/2 + offsetY; const rect = this.add.rectangle(x,y,TILE-4,TILE-4,color).setDepth(0); rect.setStrokeStyle(2,0x000000); rect.setInteractive(); rect.on('pointerdown', ()=>this.onTileClick(c,r)); this.tileSprites[r][c]=rect; } } this.createUI(); this.setupFullChess(); loadBank(); loadPermanents(); updateTopbar(); this.createTooltip(); } createUI(){ this.selected = null; this.infoText = this.add.text(600,100,'',{color:'#fff',fontSize:'14px'}).setDepth(10); } createTooltip(){ this.tooltip = document.getElementById('tooltip'); } setupFullChess(){ this.units=[]; this.unitId=1; loadPermanents(); const back = ['rook','knight','bishop','queen','king','bishop','knight','rook']; for(let c=0;c<8;c++){ this.spawnUnit('player', c,7, back[c]); } for(let c=0;c<8;c++){ this.spawnUnit('player', c,6, 'pawn'); } for(let c=0;c<8;c++){ this.spawnUnit('enemy', c,0, back[c]); } for(let c=0;c<8;c++){ this.spawnUnit('enemy', c,1, 'pawn'); } globalState.wave = globalState.wave || 1; globalState.turn='player'; } spawnUnit(owner,x,y,type){ const u = new Unit(this.unitId++, owner,x,y,type); this.units.push(u); this.renderUnit(u); } renderUnit(u){ const x = u.x*TILE + TILE/2 + this.offsetX; const y = u.y*TILE + TILE/2 + this.offsetY; if(u.sprite){ u.sprite.destroy(); u.hpText.destroy(); } const key = `${u.owner}_${u.type}`; u.sprite = this.add.image(x,y,key).setDisplaySize(48,48).setDepth(2).setInteractive(); u.hpText = this.add.text(x-24,y+18, `${u.hp}/${u.maxHp}`, {fontSize:'12px', color:'#ff0'}).setDepth(3); u.sprite.on('pointerdown', ()=>this.onUnitClick(u)); u.sprite.on('pointerover', (pointer)=>{ this.showTooltipForUnit(u, pointer); }); u.sprite.on('pointerout', ()=>{ this.hideTooltip(); }); } showTooltipForUnit(u, pointer){ let text = `${u.type.toUpperCase()}\nHP: ${u.hp}/${u.maxHp}\nDmg: ${u.damage}`; if(u.affixes.length) text += '\nAffixes: ' + u.affixes.join(', '); this.tooltip.innerText = text; this.tooltip.style.display='block'; } hideTooltip(){ this.tooltip.style.display='none'; } onUnitClick(u){ if(globalState.turn==='enemy') return; if(u.owner!=='player') return; this.selected = u; this.updateInfo(); this.highlightMoves(u); } highlightMoves(u){ this.graphics.clear(); this.graphics.fillStyle(0x00ff00, 0.25); for(let r=0;r<ROWS;r++){ for(let c=0;c<COLS;c++){ const man = Math.abs(u.x-c)+Math.abs(u.y-r); if(man<=u.move){ const x=c*TILE + TILE/2 + this.offsetX; const y=r*TILE + TILE/2 + this.offsetY; this.graphics.fillCircle(x,y,12); } }} this.graphics.fillStyle(0xff0000, 0.15); for(let r=0;r<ROWS;r++){ for(let c=0;c<COLS;c++){ const man = Math.abs(u.x-c)+Math.abs(u.y-r); if(man<=u.range){ const x=c*TILE + TILE/2 + this.offsetX; const y=r*TILE + TILE/2 + this.offsetY; this.graphics.fillCircle(x,y,20); } }} } onTileClick(c,r){ if(globalState.turn==='enemy') return; if(this.selected){ const unit = this.getUnitAt(c,r); const man = Math.abs(this.selected.x-c)+Math.abs(this.selected.y-r); if(unit && unit.owner==='enemy' && man<=this.selected.range){ this.attack(this.selected, unit); this.animateAction(this.selected, unit.x, unit.y, ()=>this.endPlayerAction(this.selected)); } else if(!unit && man<=this.selected.move){ this.animateAction(this.selected, c, r, ()=>this.moveUnit(this.selected,c,r)); } } } getUnitAt(x,y){ return this.units.find(u=>u.x===x && u.y===y); } moveUnit(u,c,r){ u.x=c; u.y=r; this.renderAllUnits(); } animateAction(u, destX, destY, callback){ const targetX = destX*TILE + TILE/2 + this.offsetX; const targetY = destY*TILE + TILE/2 + this.offsetY; this.tweens.add({ targets: u.sprite, x: targetX, y: targetY, duration: 200, ease: 'Power2', onComplete: ()=>{ if(u.hpText) u.hpText.setPosition(u.sprite.x-24, u.sprite.y+18); callback(); } }); } attack(att, tgt){ let dmg = att.damage; if(tgt.armor) dmg = Math.max(0, dmg-tgt.armor); tgt.hp -= dmg; if(tgt.hp<=0){ const wasKing = tgt.type==='king'; this.units = this.units.filter(x=>x!==tgt); this.renderAllUnits(); if(wasKing) this.waveCleared(); } else this.renderAllUnits(); } endPlayerAction(u){ u.hasActed=true; const remaining = this.units.filter(x=>x.owner==='player' && !x.hasActed); if(remaining.length===0){ this.units.forEach(x=>x.hasActed=false); globalState.turn='enemy'; setTimeout(()=>this.enemyTurn(),300); } } enemyTurn(){ const enemies = this.units.filter(u=>u.owner==='enemy'); const players = this.units.filter(u=>u.owner==='player'); for(const e of enemies){ if(players.length===0) break; const adj = players.find(p=>Math.abs(p.x-e.x)+Math.abs(p.y-e.y)<=e.range); if(adj){ adj.hp -= e.damage; if(adj.hp<=0) this.units = this.units.filter(u=>u!==adj); this.renderAllUnits(); } else { let closest=players[0]; let md=Math.abs(closest.x-e.x)+Math.abs(closest.y-e.y); for(const p of players){ const d=Math.abs(p.x-e.x)+Math.abs(p.y-e.y); if(d<md){ md=d; closest=p; }} const dx=(closest.x>e.x)?1:((closest.x<e.x)?-1:0); const dy=(closest.y>e.y)?1:((closest.y<e.y)?-1:0); let nx=e.x+dx, ny=e.y; if(!this.getUnitAt(nx,ny) && nx>=0 && nx<COLS){ e.x=nx; } else { nx=e.x; ny=e.y+dy; if(!this.getUnitAt(nx,ny) && ny>=0 && ny<ROWS) e.y=ny; } this.renderAllUnits(); } } globalState.turn='player'; updateTopbar(); this.checkWaveCleared(); this.checkPlayerDefeated(); } renderAllUnits(){ for(const u of this.units){ if(u.sprite) u.sprite.destroy(); if(u.hpText) u.hpText.destroy(); } for(const u of this.units) this.renderUnit(u); this.updateInfo(); } updateInfo(){ if(this.selected) this.infoText.setText(`${this.selected.type} HP:${this.selected.hp}/${this.selected.maxHp} Affixes: ${this.selected.affixes.join(',')}`); else this.infoText.setText('Seleccione una pieza'); } checkWaveCleared(){ const enemies = this.units.filter(u=>u.owner==='enemy'); if(enemies.length===0){ const reward = Math.floor((50 + 15*(globalState.wave||1)) * (1 + (globalState.permanents['goldBoost']||0))); globalState.runGold = (globalState.runGold||0) + reward; updateTopbar(); showInGameModal(`Has limpiado la oleada. Ganaste ${reward} gold (run).`); } } checkPlayerDefeated(){ const players = this.units.filter(u=>u.owner==='player'); if(players.length===0){ // player defeated: lose runGold, reset wave and return to menu
+      alert('Has sido derrotado. Se reiniciará la oleada y perderás el oro de la run.'); globalState.runGold = 0; globalState.wave = 1; saveBank(); // bank persists
+      // go back to menu
+      game.scene.stop('GameScene'); game.scene.start('MenuScene'); document.getElementById('menuUI').style.display='flex'; updateTopbar(); } } waveCleared(){ /* kept for compatibility */ }
+}
+
+// SVG generators for Phaser
+function svgPiece(type, color){ const base = `#${color.replace('#','')}`; let inner=''; if(type==='pawn') inner = `<circle cx='32' cy='22' r='10' fill='${base}' stroke='#000' stroke-width='2'/><rect x='22' y='36' width='20' height='8' fill='${base}' stroke='#000' stroke-width='2' rx='3'/>`;
   if(type==='knight') inner = `<path d='M18,44 Q24,28 36,28 Q46,28 50,40 L44,44 L24,44 Z' fill='${base}' stroke='#000' stroke-width='2'/><circle cx='36' cy='20' r='6' fill='${base}' stroke='#000' stroke-width='2'/>`;
   if(type==='bishop') inner = `<ellipse cx='32' cy='22' rx='10' ry='8' fill='${base}' stroke='#000' stroke-width='2'/><rect x='26' y='34' width='12' height='14' fill='${base}' stroke='#000' stroke-width='2'/>`;
   if(type==='rook') inner = `<rect x='18' y='16' width='28' height='16' fill='${base}' stroke='#000' stroke-width='2'/><rect x='20' y='34' width='24' height='12' fill='${base}' stroke='#000' stroke-width='2'/>`;
   if(type==='queen') inner = `<circle cx='20' cy='18' r='4' fill='${base}'/><circle cx='32' cy='12' r='5' fill='${base}'/><circle cx='44' cy='18' r='4' fill='${base}'/>` + `<rect x='18' y='28' width='28' height='20' fill='${base}' stroke='#000' stroke-width='2'/>`;
   if(type==='king') inner = `<rect x='28' y='8' width='8' height='16' fill='${base}' stroke='#000' stroke-width='2'/><rect x='18' y='28' width='28' height='20' fill='${base}' stroke='#000' stroke-width='2'/>`;
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'>${inner}</svg>`;
-  return svg;
-}
-
-class Unit {
-  constructor(id, owner, x, y, type='pawn'){
-    this.id=id; this.owner=owner; this.x=x; this.y=y; this.type=type;
-    this.affixes = [];
-    const stats = { king:{hp:12,dmg:3,move:1,range:1}, queen:{hp:9,dmg:4,move:1,range:1}, rook:{hp:10,dmg:3,move:1,range:1}, bishop:{hp:8,dmg:3,move:1,range:2}, knight:{hp:7,dmg:3,move:1,range:1}, pawn:{hp:6,dmg:2,move:1,range:1} };
-    const s = stats[type] || stats.pawn;
-    this.maxHp = s.hp + (globalState.permanents['+1hpAll']?globalState.permanents['+1hpAll']:0);
-    this.hp = this.maxHp; this.damage = s.dmg; this.move = s.move; this.range = s.range;
-    this.sprite=null; this.hpText=null; this.hasActed=false; this.consumables={};
-  }
-  isPlayer(){ return this.owner==='player'; }
-}
-
-function savePermanents(){ localStorage.setItem('chessrogue_perms', JSON.stringify(globalState.permanents)); }
-function loadPermanents(){ const s = localStorage.getItem('chessrogue_perms'); if(s) globalState.permanents = JSON.parse(s); }
-
-class MenuScene extends Phaser.Scene { constructor(){ super({key:'MenuScene'}); } preload(){} create(){ activeScene=this; document.getElementById('menuUI').style.display='flex'; document.getElementById('playBtn').onclick = ()=>{ document.getElementById('menuUI').style.display='none'; this.scene.start('GameScene'); }; document.getElementById('shopMainBtn').onclick = ()=>{ openPermShop(); }; updateTopbar(); } }
-
-class GameScene extends Phaser.Scene {
-  constructor(){ super({key:'GameScene'}); }
-  preload(){
-    // generate and load SVG sprites as data URIs
-    for(const owner of ['player','enemy']){
-      const color = owner==='player' ? '#ffffff' : '#000000';
-      for(const key of PIECE_KEYS){
-        const svg = svgPiece(key, color);
-        const uri = 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
-        this.load.image(`${owner}_${key}`, uri);
-      }
-    }
-  }
-  create(){ activeScene=this; document.getElementById('menuUI').style.display='none'; this.boardGroup = this.add.group(); this.units = []; this.unitId = 1; this.graphics = this.add.graphics(); this.highlightGroup = this.add.group(); const offsetX = 16, offsetY = 64; this.offsetX = offsetX; this.offsetY = offsetY; this.tileSprites=[];
-    for(let r=0;r<ROWS;r++){
-      this.tileSprites[r]=[];
-      for(let c=0;c<COLS;c++){
-        const color = ((r+c)%2==0)?0xd9d9d9:0x666666;
-        const x = c*TILE + TILE/2 + offsetX; const y = r*TILE + TILE/2 + offsetY;
-        const rect = this.add.rectangle(x,y,TILE-4,TILE-4,color).setDepth(0);
-        rect.setStrokeStyle(2,0x000000);
-        rect.setInteractive(); rect.on('pointerdown', ()=>this.onTileClick(c,r));
-        this.tileSprites[r][c]=rect;
-      }
-    }
-    this.createUI(); this.setupFullChess(); updateTopbar(); this.createTooltip();
-  }
-  createUI(){ this.selected = null; this.infoText = this.add.text(600,100,'',{color:'#fff',fontSize:'14px'}).setDepth(10); }
-  createTooltip(){ this.tooltip = document.getElementById('tooltip'); }
-  setupFullChess(){ this.units=[]; this.unitId=1; loadPermanents(); const back = ['rook','knight','bishop','queen','king','bishop','knight','rook'];
-    for(let c=0;c<8;c++){ this.spawnUnit('player', c,7, back[c]); }
-    for(let c=0;c<8;c++){ this.spawnUnit('player', c,6, 'pawn'); }
-    for(let c=0;c<8;c++){ this.spawnUnit('enemy', c,0, back[c]); }
-    for(let c=0;c<8;c++){ this.spawnUnit('enemy', c,1, 'pawn'); }
-    globalState.wave = globalState.wave || 1; globalState.turn='player';
-  }
-  spawnUnit(owner,x,y,type){ const u = new Unit(this.unitId++, owner,x,y,type); this.units.push(u); this.renderUnit(u); }
-  renderUnit(u){ const x = u.x*TILE + TILE/2 + this.offsetX; const y = u.y*TILE + TILE/2 + this.offsetY; if(u.sprite){ u.sprite.destroy(); u.hpText.destroy(); }
-    const key = `${u.owner}_${u.type}`;
-    u.sprite = this.add.image(x,y,key).setDisplaySize(48,48).setDepth(2).setInteractive();
-    u.hpText = this.add.text(x-24,y+18, `${u.hp}/${u.maxHp}`, {fontSize:'12px', color:'#ff0'}).setDepth(3);
-    u.sprite.on('pointerdown', ()=>this.onUnitClick(u));
-    u.sprite.on('pointerover', (pointer)=>{ this.showTooltipForUnit(u, pointer); });
-    u.sprite.on('pointerout', ()=>{ this.hideTooltip(); });
-  }
-  showTooltipForUnit(u, pointer){ let text = `${u.type.toUpperCase()}\nHP: ${u.hp}/${u.maxHp}\nDmg: ${u.damage}`; if(u.affixes.length) text += '\nAffixes: ' + u.affixes.join(', '); this.tooltip.innerText = text; this.tooltip.style.display='block'; }
-  hideTooltip(){ this.tooltip.style.display='none'; }
-  onUnitClick(u){ if(globalState.turn==='enemy') return; if(u.owner!=='player') return; this.selected = u; this.updateInfo(); this.highlightMoves(u); }
-  highlightMoves(u){ // clear
-    this.graphics.clear(); this.graphics.fillStyle(0x00ff00, 0.25);
-    for(let r=0;r<ROWS;r++){ for(let c=0;c<COLS;c++){ const man = Math.abs(u.x-c)+Math.abs(u.y-r); if(man<=u.move){ const x=c*TILE + TILE/2 + this.offsetX; const y=r*TILE + TILE/2 + this.offsetY; this.graphics.fillCircle(x,y,12); } }} // attack range in red
-    this.graphics.fillStyle(0xff0000, 0.15);
-    for(let r=0;r<ROWS;r++){ for(let c=0;c<COLS;c++){ const man = Math.abs(u.x-c)+Math.abs(u.y-r); if(man<=u.range){ const x=c*TILE + TILE/2 + this.offsetX; const y=r*TILE + TILE/2 + this.offsetY; this.graphics.fillCircle(x,y,20); } }}
-  }
-  onTileClick(c,r){ if(globalState.turn==='enemy') return; if(this.selected){ const unit = this.getUnitAt(c,r); const man = Math.abs(this.selected.x-c)+Math.abs(this.selected.y-r);
-      if(unit && unit.owner==='enemy' && man<=this.selected.range){ // attempt attack
-        // anti-mate intelligent: if this attack would kill enemy king and it's a sub-action in double, simulate if defenses exist. For now allow attack.
-        this.attack(this.selected, unit);
-        this.animateAction(this.selected, unit.x, unit.y, ()=>this.endPlayerAction(this.selected));
-      } else if(!unit && man<=this.selected.move){ this.animateAction(this.selected, c, r, ()=>this.moveUnit(this.selected,c,r)); }
-    }
-  }
-  getUnitAt(x,y){ return this.units.find(u=>u.x===x && u.y===y); }
-  moveUnit(u,c,r){ u.x=c; u.y=r; this.renderAllUnits(); }
-  animateAction(u, destX, destY, callback){ // animate sprite to destination then callback
-    const targetX = destX*TILE + TILE/2 + this.offsetX; const targetY = destY*TILE + TILE/2 + this.offsetY;
-    this.tweens.add({ targets: u.sprite, x: targetX, y: targetY, duration: 200, ease: 'Power2', onComplete: ()=>{ if(u.hpText) u.hpText.setPosition(u.sprite.x-24, u.sprite.y+18); callback(); } });
-  }
-  attack(att, tgt){ let dmg = att.damage; if(tgt.armor) dmg = Math.max(0, dmg-tgt.armor); tgt.hp -= dmg; if(tgt.hp<=0){ const wasKing = tgt.type==='king'; this.units = this.units.filter(x=>x!==tgt); this.renderAllUnits(); if(wasKing) this.waveCleared(); } else this.renderAllUnits(); }
-  endPlayerAction(u){ u.hasActed=true; const remaining = this.units.filter(x=>x.owner==='player' && !x.hasActed); if(remaining.length===0){ this.units.forEach(x=>x.hasActed=false); globalState.turn='enemy'; setTimeout(()=>this.enemyTurn(),300); } }
-  enemyTurn(){ const enemies = this.units.filter(u=>u.owner==='enemy'); const players = this.units.filter(u=>u.owner==='player'); for(const e of enemies){ if(players.length===0) break; const adj = players.find(p=>Math.abs(p.x-e.x)+Math.abs(p.y-e.y)<=e.range); if(adj){ adj.hp -= e.damage; if(adj.hp<=0) this.units = this.units.filter(u=>u!==adj); this.renderAllUnits(); } else { let closest=players[0]; let md=Math.abs(closest.x-e.x)+Math.abs(closest.y-e.y); for(const p of players){ const d=Math.abs(p.x-e.x)+Math.abs(p.y-e.y); if(d<md){ md=d; closest=p; }} const dx=(closest.x>e.x)?1:((closest.x<e.x)?-1:0); const dy=(closest.y>e.y)?1:((closest.y<e.y)?-1:0); let nx=e.x+dx, ny=e.y; if(!this.getUnitAt(nx,ny) && nx>=0 && nx<COLS){ e.x=nx; } else { nx=e.x; ny=e.y+dy; if(!this.getUnitAt(nx,ny) && ny>=0 && ny<ROWS) e.y=ny; } this.renderAllUnits(); } }
-    globalState.turn='player'; updateTopbar(); this.checkWaveCleared(); }
-  renderAllUnits(){ for(const u of this.units){ if(u.sprite) u.sprite.destroy(); if(u.hpText) u.hpText.destroy(); }
-    for(const u of this.units) this.renderUnit(u);
-    this.updateInfo(); }
-  updateInfo(){ if(this.selected) this.infoText.setText(`${this.selected.type} HP:${this.selected.hp}/${this.selected.maxHp} Affixes: ${this.selected.affixes.join(',')}`); else this.infoText.setText('Seleccione una pieza'); }
-  checkWaveCleared(){ const enemies = this.units.filter(u=>u.owner==='enemy'); if(enemies.length===0){ this.waveCleared(); } }
-  waveCleared(){ const reward = Math.floor((50 + 15*(globalState.wave||1)) * (1 + (globalState.permanents['goldBoost']||0))); globalState.gold += reward; updateTopbar(); showInGameModal(`Has limpiado la oleada. Ganaste ${reward} gold.`); }
-}
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'>${inner}</svg>`; return svg; }
 
 // --- Helper UI / Modals ---
-function updateTopbar(){ document.getElementById('gold').innerText = Math.floor(globalState.gold); document.getElementById('wave').innerText = globalState.wave || 0; }
-function showInGameModal(msg){ const m=document.getElementById('inGameModal'); document.getElementById('modalTitle').innerText='Oleada completada'; document.getElementById('modalBody').innerText=msg; m.style.display='block'; document.getElementById('modalContinue').onclick = ()=>{ m.style.display='none'; globalState.wave = (globalState.wave||0)+1; startNextWave(); }; document.getElementById('modalShop').onclick = ()=>{ m.style.display='none'; openPermShop(true); }; document.getElementById('modalMenu').onclick = ()=>{ m.style.display='none'; globalState.wave=0; savePermanents(); game.scene.stop('GameScene'); game.scene.start('MenuScene'); document.getElementById('menuUI').style.display='flex'; } }
+function updateTopbar(){ document.getElementById('bank').innerText = Math.floor(globalState.bank||0); document.getElementById('runGold').innerText = Math.floor(globalState.runGold||0); document.getElementById('wave').innerText = globalState.wave || 0; }
 
-function openPermShop(fromInGame=false){ const modal = document.getElementById('permShop'); const offersDiv = document.getElementById('permOffers'); offersDiv.innerHTML=''; const offers = [ {id:'p_hp', name:'+1 HP base (perm)', desc:'Aumenta +1 HP base para todas las unidades en futuras runs', cost:200}, {id:'p_gold', name:'+20% oro por oleada', desc:'Recibirás más oro al limpiar oleadas', cost:350}, {id:'p_upgrade', name:'Mejora de pieza (perm)', desc:'Mejora 1 pieza aleatoria tuya un nivel (sin saltos)', cost:300} ]; offers.forEach(o=>{ const d=document.createElement('div'); d.className='offer'; d.innerHTML=`<strong>${o.name}</strong><div style="font-size:12px">${o.desc}</div><div>Coste: ${o.cost}g</div>`; const btn=document.createElement('button'); btn.innerText='Comprar'; btn.onclick=()=>{ if(globalState.gold<o.cost){ alert('No tienes oro'); return; } globalState.gold-=o.cost; applyPermanentOffer(o.id); updateTopbar(); savePermanents(); alert('Comprado: '+o.name); }; d.appendChild(btn); offersDiv.appendChild(d); }); modal.style.display='block'; document.getElementById('permClose').onclick=()=>{ modal.style.display='none'; if(fromInGame) document.getElementById('inGameModal').style.display='block'; } }
+function showInGameModal(msg){ const m=document.getElementById('inGameModal'); document.getElementById('modalTitle').innerText='Oleada completada'; document.getElementById('modalBody').innerText=msg; m.style.display='block'; document.getElementById('modalContinue').onclick = ()=>{ m.style.display='none'; globalState.wave = (globalState.wave||0)+1; startNextWave(); updateTopbar(); }; document.getElementById('modalShop').onclick = ()=>{ m.style.display='none'; openPermShop(true); }; document.getElementById('modalMenu').onclick = ()=>{ m.style.display='none'; // offer to convert 50% runGold -> bank
+    if(globalState.runGold>0){ const bankChoice = confirm('¿Deseas convertir el 50% de tu oro de la run a banco permanente antes de volver al menú?'); if(bankChoice){ const add = Math.floor(globalState.runGold*0.5); globalState.bank = (globalState.bank||0) + add; saveBank(); alert('Se han transferido ' + add + ' gold al banco permanente.'); } }
+    globalState.runGold = 0; globalState.wave = 0; savePermanents(); updateTopbar(); // return to menu
+    game.scene.stop('GameScene'); game.scene.start('MenuScene'); document.getElementById('menuUI').style.display='flex'; } }
+
+function openPermShop(fromInGame=false){ const modal = document.getElementById('permShop'); const offersDiv = document.getElementById('permOffers'); offersDiv.innerHTML=''; loadBank(); const offers = [ {id:'p_hp', name:'+1 HP base (perm)', desc:'Aumenta +1 HP base para todas las unidades en futuras runs', cost:200}, {id:'p_gold', name:'+20% oro por oleada', desc:'Recibirás más oro al limpiar oleadas', cost:350}, {id:'p_upgrade', name:'Mejora de pieza (perm)', desc:'Mejora 1 pieza aleatoria tuya un nivel (sin saltos)', cost:300} ]; offers.forEach(o=>{ const d=document.createElement('div'); d.className='offer'; d.innerHTML=`<strong>${o.name}</strong><div style="font-size:12px">${o.desc}</div><div>Coste: ${o.cost}g</div>`; const btn=document.createElement('button'); btn.innerText='Comprar'; btn.onclick=()=>{ loadBank(); if(globalState.bank < o.cost){ alert('No tienes suficiente oro en el banco permanente.'); return; } globalState.bank -= o.cost; saveBank(); applyPermanentOffer(o.id); updateTopbar(); savePermanents(); alert('Comprado: '+o.name); }; d.appendChild(btn); offersDiv.appendChild(d); }); modal.style.display='block'; document.getElementById('permClose').onclick=()=>{ modal.style.display='none'; if(fromInGame) document.getElementById('inGameModal').style.display='block'; } }
 
 function applyPermanentOffer(id){ if(!globalState.permanents) globalState.permanents={}; if(id==='p_hp'){ globalState.permanents['+1hpAll'] = (globalState.permanents['+1hpAll']||0) + 1; } if(id==='p_gold'){ globalState.permanents['goldBoost'] = (globalState.permanents['goldBoost']||0) + 0.2; } if(id==='p_upgrade'){ upgradeRandomPiece('player'); } savePermanents(); }
 
-function upgradeRandomPiece(owner){ const scene = game.scene.keys['GameScene']; if(!scene) return; const pieces = scene.units.filter(u=>u.owner===owner); const candidates = pieces.filter(p=>TIER_ORDER.indexOf(p.type)>=0 && TIER_ORDER.indexOf(p.type) < TIER_ORDER.length-1); if(candidates.length===0){ alert('No hay piezas elegibles para mejorar'); return; } candidates.sort((a,b)=>TIER_ORDER.indexOf(a.type)-TIER_ORDER.indexOf(b.type)); const target = candidates[0]; const curIdx = TIER_ORDER.indexOf(target.type); const newType = TIER_ORDER[curIdx+1]; target.type = newType; const newUnit = new Unit(target.id, target.owner, target.x, target.y, target.type); target.maxHp = newUnit.maxHp; target.hp = target.maxHp; target.damage = newUnit.damage; target.move = newUnit.move; target.range = newUnit.range; scene.renderAllUnits(); alert(`Tu ${TIER_ORDER[curIdx]} fue mejorado a ${newType}`); }
+function upgradeRandomPiece(owner){ const scene = game && game.scene && game.scene.keys['GameScene']; if(!scene) return; const pieces = scene.units.filter(u=>u.owner===owner); const candidates = pieces.filter(p=>TIER_ORDER.indexOf(p.type)>=0 && TIER_ORDER.indexOf(p.type) < TIER_ORDER.length-1); if(candidates.length===0){ alert('No hay piezas elegibles para mejorar'); return; } candidates.sort((a,b)=>TIER_ORDER.indexOf(a.type)-TIER_ORDER.indexOf(b.type)); const target = candidates[0]; const curIdx = TIER_ORDER.indexOf(target.type); const newType = TIER_ORDER[curIdx+1]; target.type = newType; const newUnit = new Unit(target.id, target.owner, target.x, target.y, target.type); target.maxHp = newUnit.maxHp; target.hp = target.maxHp; target.damage = newUnit.damage; target.move = newUnit.move; target.range = newUnit.range; scene.renderAllUnits(); alert(`Tu ${TIER_ORDER[curIdx]} fue mejorado a ${newType}`); }
 
-function startNextWave(){ const scene = game.scene.keys['GameScene']; if(!scene) return; const count = 2 + Math.min(6, Math.floor((globalState.wave||1)/2)); for(let i=0;i<count;i++){ const type = (i%3===0)?'pawn':(i%3===1)?'knight':'bishop'; const x = (i%8); scene.spawnUnit('enemy', x, 0, type); } scene.renderAllUnits(); updateTopbar(); }
+function startNextWave(){ const scene = game && game.scene && game.scene.keys['GameScene']; if(!scene) return; const count = 2 + Math.min(6, Math.floor((globalState.wave||1)/2)); for(let i=0;i<count;i++){ const type = (i%3===0)?'pawn':(i%3===1)?'knight':'bishop'; const x = (i%8); scene.spawnUnit('enemy', x, 0, type); } scene.renderAllUnits(); updateTopbar(); }
 
-window.onload = ()=>{ loadPermanents(); updateTopbar(); const config = { type: Phaser.AUTO, width: 800, height: 720, parent: 'game-container', backgroundColor:'#111', scene: [MenuScene, GameScene] }; game = new Phaser.Game(config); };
+// Main init
+window.onload = ()=>{ loadBank(); loadPermanents(); updateTopbar(); // Play button: try to start Phaser GameScene if ready, else fallback
+  document.getElementById('playBtn').onclick = ()=>{
+    // if Phaser already created and has canvas, start GameScene
+    if(window.game && document.querySelector('canvas')){ game.scene.start('GameScene'); document.getElementById('menuUI').style.display='none'; }
+    else {
+      // try init Phaser once; if fails or canvas missing after timeout -> fallback
+      const ok = initPhaser(); setTimeout(()=>{ if(window.game && document.querySelector('canvas')){ game.scene.start('GameScene'); document.getElementById('menuUI').style.display='none'; } else { initFallback(); } }, 800);
+    }
+  };
+  document.getElementById('shopMainBtn').onclick = ()=>{ openPermShop(); };
+  // try auto-init Phaser (desktop) but don't force fallback here
+  try{ initPhaser(); } catch(e){}
+};
 
 </script>
 </body>
